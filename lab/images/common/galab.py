@@ -177,9 +177,9 @@ def ensure_account(passwd: Path = Path("/etc/passwd"), group: Path = Path("/etc/
     added = False
     for f, line, key in ((passwd, f"player{uid}:x:{uid}:{gid}::{home}:/bin/bash\n", uid), (group, f"player{gid}:x:{gid}:\n", gid)):
         try:
-            rows = f.read_text().splitlines()
+            rows = f.read_text(encoding="utf-8").splitlines()
             if any(r.split(":")[2:3] == [str(key)] for r in rows): continue
-            with open(f, "a") as fh: fh.write(line)
+            with open(f, "a", encoding="utf-8") as fh: fh.write(line)
             added = True
         except OSError: pass                 # not writable (an older image): the games that do not ask still run
     return added
@@ -191,7 +191,7 @@ def pids_by_comm(name: str, proc: Path = Path("/proc")) -> list:
     for d in proc.iterdir() if proc.is_dir() else ():
         if not d.name.isdigit(): continue
         try:
-            if (d / "comm").read_text().strip() == name[:15]: out.append(int(d.name))
+            if (d / "comm").read_text(encoding="utf-8").strip() == name[:15]: out.append(int(d.name))
         except OSError: continue
     return sorted(out)
 
@@ -217,7 +217,7 @@ def read_only(d: Path) -> bool:
 
 def writable(d: Path) -> bool:
     try:
-        d.mkdir(parents=True, exist_ok=True); t = d / f".ga-write-test-{os.getpid()}"; t.write_text("x"); t.unlink(); return True
+        d.mkdir(parents=True, exist_ok=True); t = d / f".ga-write-test-{os.getpid()}"; t.write_text("x", encoding="utf-8"); t.unlink(); return True
     except OSError: return False
 
 
@@ -255,7 +255,7 @@ def bepinex_install(layer: Path, exe: str, vendor: Path = None) -> str:
     if not zips: raise FileNotFoundError(f"no BepInEx_linux_x64_*.zip in {vendor or VENDOR}")
     with zipfile.ZipFile(zips[-1]) as z: z.extractall(layer)
     run = layer / "run_bepinex.sh"
-    run.write_text(re.sub(r'^executable_name=".*"$', f'executable_name="{exe}"', run.read_text(), count=1, flags=re.M))
+    run.write_text(re.sub(r'^executable_name=".*"$', f'executable_name="{exe}"', run.read_text(encoding="utf-8"), count=1, flags=re.M), encoding="utf-8")
     run.chmod(0o755)
     (layer / "BepInEx" / "plugins").mkdir(parents=True, exist_ok=True)
     return zips[-1].stem.rsplit("_", 1)[-1]
@@ -265,8 +265,8 @@ def container_started():
     """When this container (its PID 1) started, in epoch seconds; 0 when unknown. A pid file older than that is from before a
     `docker stop` / `docker start` (or another container on the same volume): its pid number now belongs to some other process."""
     try:
-        ticks = int(Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19])
-        btime = int(next(l.split()[1] for l in Path("/proc/stat").read_text().splitlines() if l.startswith("btime ")))
+        ticks = int(Path("/proc/1/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[19])
+        btime = int(next(l.split()[1] for l in Path("/proc/stat").read_text(encoding="utf-8").splitlines() if l.startswith("btime ")))
         return btime + ticks / os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError, IndexError, StopIteration): return 0
 
@@ -300,12 +300,12 @@ class Lab:
     @staticmethod
     def pid_alive(name):
         """The pid of our process `name` while it runs (a zombie counts as gone: docker exec'd children are not always reaped)."""
-        try: pid = int((RUN / f"{name}.pid").read_text())
+        try: pid = int((RUN / f"{name}.pid").read_text(encoding="utf-8"))
         except (OSError, ValueError): return None
         try:
             if (RUN / f"{name}.pid").stat().st_mtime < container_started() - 1: return None    # from before a restart (see container_started)
         except OSError: return None
-        try: st = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        try: st = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
         except (OSError, IndexError): return None
         return None if st in ("Z", "X") else pid
 
@@ -314,7 +314,7 @@ class Lab:
         if self.pid_alive(name): return self.pid_alive(name)
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=open(LOGS / log, "ab"), stderr=subprocess.STDOUT, start_new_session=True,
                              env={**os.environ, **(env or {})}, cwd=cwd)
-        (RUN / f"{name}.pid").write_text(str(p.pid))
+        (RUN / f"{name}.pid").write_text(str(p.pid), encoding="utf-8")
         return p.pid
 
     def stop_pid(self, name, sig=signal.SIGTERM, wait=10):
@@ -352,7 +352,7 @@ class Lab:
         d = {"game": str(GAME), "game_build": b, "game_read_only": read_only(GAME) if GAME.is_dir() else None,
              "saves_mounted": SAVES_IN.is_dir() and any(SAVES_IN.iterdir()), "saves_read_only": read_only(SAVES_IN) if SAVES_IN.is_dir() and any(SAVES_IN.iterdir()) else None,
              "sandbox": str(SANDBOX), "sandbox_writable": writable(SANDBOX), "layer": self.layer_ok(),
-             "display": bool(self.pid_alive("x")), "x_server": (RUN / "x.kind").read_text() if (RUN / "x.kind").exists() else None,
+             "display": bool(self.pid_alive("x")), "x_server": (RUN / "x.kind").read_text(encoding="utf-8") if (RUN / "x.kind").exists() else None,
              "gpu": gpu_bus(), "viewer": bool(self.pid_alive("websockify")), "game_running": bool(self.pid_alive("game")), **self.doctor_extra()}
         owners = {p.stat().st_uid for p in (GAME, SAVES_IN) if p.is_dir() and any(p.iterdir())}
         if owners - {os.getuid(), 0}:              # her files can be private (a world's level.dat is 0600): the player must be their owner
@@ -378,7 +378,7 @@ class Lab:
         info = self.make_layer()
         info = {"from": str(GAME), "made": time.strftime("%FT%TZ", time.gmtime()), **info, "seconds": round(time.time() - t0, 1)}
         LAYER.mkdir(parents=True, exist_ok=True)
-        (LAYER / ".ga-layer.json").write_text(json.dumps(info, indent=1))
+        (LAYER / ".ga-layer.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
         self.say(f"layer {LAYER}: " + ", ".join(f"{k} {v}" for k, v in info.items() if k not in ("from", "made")))
         return 0
 
@@ -392,24 +392,24 @@ class Lab:
             if X_SERVER == "xorg" and not bus: self.die("GA_X=xorg but no NVIDIA GPU / X driver here (docker run --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all)")
             if bus:
                 w, h = size(); RUN.mkdir(parents=True, exist_ok=True)
-                conf = RUN / "xorg.conf"; conf.write_text(XORG_CONF.format(nvidia=NVIDIA_XORG, busid=bus, w=w, h=h))
+                conf = RUN / "xorg.conf"; conf.write_text(XORG_CONF.format(nvidia=NVIDIA_XORG, busid=bus, w=w, h=h), encoding="utf-8")
                 self.start("x", ["Xorg", DISPLAY, "-config", str(conf), "-noreset", "-novtswitch", "-sharevts", "-nolisten", "tcp", "-ac",
                                  "+extension", "GLX", "+extension", "RANDR", "+extension", "RENDER", "-logfile", str(LOGS / "xorg.log")], "xorg.out")
-                (RUN / "x.kind").write_text(f"xorg (NVIDIA GPU {bus})")
+                (RUN / "x.kind").write_text(f"xorg (NVIDIA GPU {bus})", encoding="utf-8")
             else:
                 self.start("x", ["Xvfb", DISPLAY, "-screen", "0", SCREEN, "-nolisten", "tcp"], "xvfb.log")
-                (RUN / "x.kind").write_text("xvfb (software OpenGL)")
+                (RUN / "x.kind").write_text("xvfb (software OpenGL)", encoding="utf-8")
         for _ in range(60):
             if self.x_up(): break
             time.sleep(0.5)
         else: self.die(f"no X display {DISPLAY}; see {LOGS}/xorg.log or xvfb.log")
-        if (RUN / "x.kind").read_text().startswith("xorg"): fit_output(*size())      # the pointer reaches the whole screen
+        if (RUN / "x.kind").read_text(encoding="utf-8").startswith("xorg"): fit_output(*size())      # the pointer reaches the whole screen
         self.start("x11vnc", ["x11vnc", "-display", DISPLAY, "-rfbport", str(VNC_PORT), "-localhost", "-forever", "-shared", "-nopw", "-noxdamage", "-quiet"], "x11vnc.log")
         self.start("websockify", ["websockify", "--web", "/usr/share/novnc", f"{VIEWER_BIND}:{VIEWER_PORT}", f"127.0.0.1:{VNC_PORT}"], "viewer.log")
         if shutil.which("pulseaudio") and not self.pid_alive("pulse"):        # a silent sound card: the game and the recorder find one
             os.makedirs(PULSE_DIR, mode=0o700, exist_ok=True)
             self.start("pulse", PULSE_ARGV, "pulse.log", env={"XDG_RUNTIME_DIR": str(PULSE_DIR)})
-        self.say(f"display {DISPLAY} ({SCREEN}, {(RUN / 'x.kind').read_text()}); viewer http://<this sandbox>:{VIEWER_PORT}/vnc.html")
+        self.say(f"display {DISPLAY} ({SCREEN}, {(RUN / 'x.kind').read_text(encoding='utf-8')}); viewer http://<this sandbox>:{VIEWER_PORT}/vnc.html")
         return 0
 
     def cmd_run(self, a):
@@ -423,7 +423,7 @@ class Lab:
         self.say(f"starting {self.title} ...")
         t0 = last_say = time.time()
         while time.time() - t0 < a.timeout:
-            t = log.read_text(errors="replace") if log.exists() else ""
+            t = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
             known = known_in_log(self.name, t)
             if known:                         # a known situation the log alone shows (the watchdog's table): say it, do not wait blindly
                 self.say(known); return 4
@@ -435,14 +435,14 @@ class Lab:
             if not self.pid_alive("game") and self.relaunch_name:
                 for _ in range(60):          # `wine TS4_x64.exe` exits (170) and the EA App starts the game again (2026-10-30)
                     p = pids_by_comm(self.relaunch_name)
-                    if p: (RUN / "game.pid").write_text(str(p[0])); break
+                    if p: (RUN / "game.pid").write_text(str(p[0]), encoding="utf-8"); break
                     time.sleep(1)
             if not self.pid_alive("game"):
-                print((t or (LOGS / "game.out").read_text(errors="replace"))[-3000:])
+                print((t or (LOGS / "game.out").read_text(encoding="utf-8", errors="replace"))[-3000:])
                 self.die(f"the game exited; logs {log}, {LOGS / 'game.out'}")
             time.sleep(1)
         else: self.die(f"not up after {a.timeout} s; see {log} and {LOGS / 'game.out'}")
-        t = log.read_text(errors="replace") if log.exists() else ""
+        t = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
         for l in t.splitlines():
             if self.interesting(l): print("  " + l[:220])
         self.say(f"game is up ({round(time.time() - t0)} s)")
@@ -462,10 +462,10 @@ class Lab:
             f = d / time.strftime("%Y%m%d-%H%M%S.mkv")
             audio = pulse_up()
             self.start("rec", rec_argv(f, a.fps, size(), audio), "rec.log", env={"XDG_RUNTIME_DIR": str(PULSE_DIR)})
-            (RUN / "rec.file").write_text(str(f))
+            (RUN / "rec.file").write_text(str(f), encoding="utf-8")
             self.say(f"recording {f}" + ("" if audio else " (no sound: PulseAudio is not running in this sandbox; `up` starts it)"))
         else:
-            f = (RUN / "rec.file").read_text() if (RUN / "rec.file").exists() else "?"
+            f = (RUN / "rec.file").read_text(encoding="utf-8") if (RUN / "rec.file").exists() else "?"
             self.stop_pid("rec", signal.SIGINT)
             self.say(f"stopped: {f} (encode it on the host, e.g. ffmpeg -i <it> -c:v libx264 -crf 23 -pix_fmt yuv420p out.mp4)")
         return 0
@@ -473,7 +473,7 @@ class Lab:
     def cmd_log(self, a):
         p = self.log_file()
         if not p.exists(): self.die("no game log yet")
-        print("\n".join(p.read_text(errors="replace").splitlines()[-a.n:])); return 0
+        print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-a.n:])); return 0
 
     def cmd_stop(self, a):
         self.stop_pid("rec", signal.SIGINT)

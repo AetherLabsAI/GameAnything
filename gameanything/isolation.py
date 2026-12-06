@@ -22,6 +22,7 @@ import errno
 import io
 import json
 import os
+import pathlib
 import re
 import stat
 import struct
@@ -560,6 +561,13 @@ def install_guard():
     os.rename = _two("os.rename"); os.replace = _two("os.replace")
     os.unlink = _one("os.unlink"); os.remove = _one("os.remove"); os.rmdir = _one("os.rmdir"); os.mkdir = _one("os.mkdir")
     os.chmod = _chmod
+    # Python 3.10: pathlib kept its own references (pathlib._NormalAccessor.open = io.open, .mkdir = os.mkdir ...), taken when pathlib was
+    # imported, so Path.write_text / .open / .unlink ... did not pass the guard. 3.11+ has no accessor: Path calls io.open / os.* by name
+    acc = getattr(pathlib, "_NormalAccessor", None)
+    if acc is not None:
+        for k, f in (("open", _guarded_open), ("chmod", os.chmod), ("mkdir", os.mkdir), ("unlink", os.unlink), ("rmdir", os.rmdir),
+                     ("rename", os.rename), ("replace", os.replace)):
+            if k in vars(acc): _orig["pathlib." + k] = vars(acc)[k]; setattr(acc, k, staticmethod(f))
     return True
 
 
@@ -569,6 +577,7 @@ def uninstall_guard():
     builtins.open = io.open = _orig["open"]
     for k, v in _orig.items():
         if k.startswith("os."): setattr(os, k[3:], v)
+        if k.startswith("pathlib."): setattr(pathlib._NormalAccessor, k[8:], v)
     _orig.clear()
 
 

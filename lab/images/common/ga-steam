@@ -72,14 +72,14 @@ def container_started():
     """When this container (its PID 1) started, in epoch seconds; 0 when unknown. A pid file older than that is from before a
     `docker stop` / `docker start` (or another container on the same volume): its pid number now belongs to some other process."""
     try:
-        ticks = int(Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19])
-        btime = int(next(l.split()[1] for l in Path("/proc/stat").read_text().splitlines() if l.startswith("btime ")))
+        ticks = int(Path("/proc/1/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[19])
+        btime = int(next(l.split()[1] for l in Path("/proc/stat").read_text(encoding="utf-8").splitlines() if l.startswith("btime ")))
         return btime + ticks / os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError, IndexError, StopIteration): return 0
 
 
 def pid_alive(name):
-    try: pid = int((RUN / f"{name}.pid").read_text())
+    try: pid = int((RUN / f"{name}.pid").read_text(encoding="utf-8"))
     except (OSError, ValueError): return None
     try:
         if (RUN / f"{name}.pid").stat().st_mtime < container_started() - 1: return None    # from before a restart
@@ -87,7 +87,7 @@ def pid_alive(name):
     try: os.kill(pid, 0)
     except OSError: return None
     try:                                     # a zombie counts as gone: in a container whose PID 1 is `sleep infinity` nobody reaps it
-        if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z": return None
+        if Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] == "Z": return None
     except (OSError, IndexError): pass
     return pid
 
@@ -101,7 +101,7 @@ def start_bg(name, argv, log, env):
     RUN.mkdir(parents=True, exist_ok=True); LOGS.mkdir(parents=True, exist_ok=True)
     with open(LOGS / log, "ab") as f:
         p = subprocess.Popen(argv, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
-    (RUN / f"{name}.pid").write_text(str(p.pid))
+    (RUN / f"{name}.pid").write_text(str(p.pid), encoding="utf-8")
     return p.pid
 
 
@@ -111,13 +111,13 @@ def session_env():
     Path(env["XDG_RUNTIME_DIR"]).mkdir(mode=0o700, parents=True, exist_ok=True)
     bus = RUN / "dbus.address"
     if pid_alive("dbus") and bus.is_file():
-        env["DBUS_SESSION_BUS_ADDRESS"] = bus.read_text().strip()
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus.read_text(encoding="utf-8").strip()
     else:
         RUN.mkdir(parents=True, exist_ok=True)
         out = subprocess.run(["dbus-daemon", "--session", "--fork", "--print-address=1", "--print-pid=1"], capture_output=True, text=True,
                              env=env, timeout=20).stdout.split()
         if len(out) >= 2:
-            bus.write_text(out[0]); (RUN / "dbus.pid").write_text(out[1]); env["DBUS_SESSION_BUS_ADDRESS"] = out[0]
+            bus.write_text(out[0], encoding="utf-8"); (RUN / "dbus.pid").write_text(out[1], encoding="utf-8"); env["DBUS_SESSION_BUS_ADDRESS"] = out[0]
     return env
 
 
@@ -131,7 +131,7 @@ def ts_of(line):
 def logged_on(since=0):
     """The newest '[Logged On' line of connection_log.txt written at or after `since` (the log keeps old sessions), else None.
     The log has the account's numeric id, never a password; only the time is reported."""
-    try: lines = CONN_LOG.read_text(errors="replace").splitlines()
+    try: lines = CONN_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError: return None
     for line in reversed(lines):
         if "[Logged On" in line and ts_of(line) >= since: return line[1:20]
@@ -142,7 +142,7 @@ def logged_on(since=0):
 def login_state():
     """The Steam UI's own login state from logs/steamui_login.txt (e.g. WaitingForCredentials = the sign-in window is showing,
     WaitingForLibraryReady = logged on). More reliable than window titles: the CEF sign-in window is not always found by xdotool."""
-    try: lines = (ROOT / "logs" / "steamui_login.txt").read_text(errors="replace").splitlines()[-20:]
+    try: lines = (ROOT / "logs" / "steamui_login.txt").read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
     except OSError: return None
     for line in reversed(lines):
         m = re.search(r"\[ (\w+) \]", line)
@@ -152,14 +152,14 @@ def login_state():
 
 def desktop_login_window():
     """webhelper.txt says the CEF sign-in window opened (DesktopLoginWindow 'Sign in to ...'): seen when xdotool found no window."""
-    try: t = (ROOT / "logs" / "webhelper.txt").read_text(errors="replace")[-20000:]
+    try: t = (ROOT / "logs" / "webhelper.txt").read_text(encoding="utf-8", errors="replace")[-20000:]
     except OSError: return False
     return bool(re.search(r"DesktopLoginWindow .*'Sign in", t))
 
 
 def bootstrap():
     """The first start's self-update from logs/bootstrap_log.txt: (stage downloading | extracting | installing | None, percent)."""
-    try: lines = (ROOT / "logs" / "bootstrap_log.txt").read_text(errors="replace").splitlines()[-30:]
+    try: lines = (ROOT / "logs" / "bootstrap_log.txt").read_text(encoding="utf-8", errors="replace").splitlines()[-30:]
     except OSError: return None, None
     for line in reversed(lines):
         m = re.search(r"Downloading update \((\d[\d,]*) of (\d[\d,]*) KB\)", line)
@@ -173,7 +173,7 @@ def bootstrap():
 
 
 def started_at():
-    try: return int((RUN / "steam.started").read_text())
+    try: return int((RUN / "steam.started").read_text(encoding="utf-8"))
     except (OSError, ValueError): return 0
 
 
@@ -195,7 +195,7 @@ def windows(sizes=False):
 def acf(path: Path) -> dict:
     """A tiny VDF reader for appmanifest_*.acf: flat key/value pairs plus the InstalledDepots block."""
     d, depots, cur, block = {}, {}, None, []
-    for raw in path.read_text(errors="replace").splitlines():
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         s = raw.strip()
         toks = re.findall(r'"([^"]*)"', s)
         if s == "{": block.append(cur); continue
@@ -232,7 +232,7 @@ def cmd_start(a):
     if not pid_alive("openbox") and subprocess.run(["which", "openbox"], capture_output=True).returncode == 0:
         start_bg("openbox", ["openbox"], "openbox.log", env)
     shm_fix(restart=False, quiet=True)          # a 64 MB /dev/shm: the sign-in window never shows without it (HICCUPS #26)
-    (RUN / "steam.started").write_text(str(int(time.time())))
+    (RUN / "steam.started").write_text(str(int(time.time())), encoding="utf-8")
     pid = start_bg("steam", [STEAM, *FLAGS], "steam.log", env)
     say(f"Steam started (pid {pid}); first start: the Debian 'Steam installer' notice (click Install), then a ~500 MB client update into {ROOT}; log {LOGS / 'steam.log'}")
     return 0
@@ -314,7 +314,7 @@ def queue_manifest(appid):
     APPS.mkdir(parents=True, exist_ok=True)
     f.write_text('"AppState"\n{\n' + "".join(f'\t"{k}"\t\t"{v}"\n' for k, v in (
         ("appid", appid), ("universe", 1), ("name", name), ("StateFlags", 1026), ("installdir", folder), ("LastUpdated", 0),
-        ("SizeOnDisk", 0), ("buildid", 0), ("AutoUpdateBehavior", 0))) + "}\n")
+        ("SizeOnDisk", 0), ("buildid", 0), ("AutoUpdateBehavior", 0))) + "}\n", encoding="utf-8")
     return True
 
 
@@ -346,7 +346,7 @@ def cmd_owns(a):
     d = app_info(a.appid)
     if d.get("manifest") and d.get("state") == "installed": r = {"appid": a.appid, "owned": True, "how": "installed"}
     else:
-        try: c = (ROOT / "logs" / "content_log.txt").read_text(errors="replace")[-200000:]
+        try: c = (ROOT / "logs" / "content_log.txt").read_text(encoding="utf-8", errors="replace")[-200000:]
         except OSError: c = ""
         no = [ln for ln in c.splitlines() if str(a.appid) in ln and re.search(r"No licenses|No subscription|missing license", ln, re.I)]
         r = {"appid": a.appid, "owned": False, "how": "steam: no licence"} if no else {"appid": a.appid, "owned": None, "how": "unknown until the install request"}
@@ -379,12 +379,12 @@ def cmd_shader_off(a):
     if not cfg.is_file(): die(f"no {cfg} yet: start Steam and sign in once first")
     was = bool(pid_alive("steam") or pgrep(str(ROOT / "ubuntu12_32" / "steam")))
     if was: cmd_stop(a)
-    t = cfg.read_text(errors="replace")
+    t = cfg.read_text(encoding="utf-8", errors="replace")
     new = shader_off_text(t)
     if new is None: die("config.vdf has no Software/Valve/Steam block: not changed")
     if new != t:
-        (cfg.parent / "config.vdf.bak-before-shader-off").write_text(t)
-        cfg.write_text(new)
+        (cfg.parent / "config.vdf.bak-before-shader-off").write_text(t, encoding="utf-8")
+        cfg.write_text(new, encoding="utf-8")
     say("shader pre-caching is off (EnableShaderBackgroundProcessing 0)")
     if was: cmd_start(a)
     return 0
@@ -420,14 +420,14 @@ def shm_fix(restart=True, quiet=False):
     mb = shm_mb()
     if mb is None or mb >= 256: return "ok"
     w = ROOT / "ubuntu12_64" / "steamwebhelper_sniper_wrap.sh"
-    try: t = w.read_text()
+    try: t = w.read_text(encoding="utf-8")
     except OSError: return "no-client"
     new = shm_fix_text(t)
     if new is None:
         if not quiet: say(f"/dev/shm is {mb} MB but {w} has no `exec ./steamwebhelper` line (or no comment to keep its size): not changed")
         return "unknown"
     if new == t: return "ok"
-    w.write_text(new)
+    w.write_text(new, encoding="utf-8")
     if not quiet: say(f"/dev/shm is only {mb} MB: steamwebhelper now runs with {SHM_FLAG}")
     if restart:                                  # the top webhelper process only (exact pid); Steam starts it again with the flag
         for pid in pgrep(r"^\./steamwebhelper "):

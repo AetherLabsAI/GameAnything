@@ -56,7 +56,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         env:
           PYTHONWARNDEFAULTENCODING: "1"
-        run: python -m pytest -q -W error::EncodingWarning
+        # pypdfium2 (not our code) opens a file without an encoding when it is imported: that one module is let through
+        run: python -m pytest -q -W error::EncodingWarning -W "ignore::EncodingWarning:pypdfium2_raw.version"
 
       - name: CLI smoke test
         env:
@@ -68,8 +69,7 @@ jobs:
           gameanything project new --title "CI smoke test" --dir "$RUNNER_TEMP/m2w projects/smoke test"
           gameanything project list | tee "$RUNNER_TEMP/list.txt"
           grep -q "CI smoke test" "$RUNNER_TEMP/list.txt"
-          m2w --help | grep "usage: gameanything" > /dev/null                                 # the old command name still works
-          env -u GAMEANYTHING_HOME -u GAMEANYTHING_DATA M2W_HOME="$GAMEANYTHING_HOME" M2W_DATA="$GAMEANYTHING_DATA" m2w project list | grep "CI smoke test" > /dev/null   # and the old variable names
+          env -u GAMEANYTHING_HOME -u GAMEANYTHING_DATA M2W_HOME="$GAMEANYTHING_HOME" M2W_DATA="$GAMEANYTHING_DATA" gameanything project list | grep "CI smoke test" > /dev/null   # the old variable names still work (the old `m2w` command is gone)
           gameanything native doctor
           gameanything native doctor --json > "$RUNNER_TEMP/doctor.json"
           python .github/scripts/doctor_check.py "$RUNNER_TEMP/doctor.json"

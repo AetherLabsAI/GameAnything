@@ -108,7 +108,7 @@ def game_build(d: Path) -> str:
 
 def writable(d: Path) -> bool:
     try:
-        d.mkdir(parents=True, exist_ok=True); t = d / f".ga-write-test-{os.getpid()}"; t.write_text("x"); t.unlink(); return True
+        d.mkdir(parents=True, exist_ok=True); t = d / f".ga-write-test-{os.getpid()}"; t.write_text("x", encoding="utf-8"); t.unlink(); return True
     except OSError: return False
 
 
@@ -124,15 +124,15 @@ def container_started():
     """When this container (its PID 1) started, in epoch seconds; 0 when unknown. A pid file older than that is from before a
     `docker stop` / `docker start` (or another container on the same volume): its pid number now belongs to some other process."""
     try:
-        ticks = int(Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19])
-        btime = int(next(l.split()[1] for l in Path("/proc/stat").read_text().splitlines() if l.startswith("btime ")))
+        ticks = int(Path("/proc/1/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[19])
+        btime = int(next(l.split()[1] for l in Path("/proc/stat").read_text(encoding="utf-8").splitlines() if l.startswith("btime ")))
         return btime + ticks / os.sysconf("SC_CLK_TCK")
     except (OSError, ValueError, IndexError, StopIteration): return 0
 
 
 def pid_alive(name):
     p = RUN / f"{name}.pid"
-    try: pid = int(p.read_text())
+    try: pid = int(p.read_text(encoding="utf-8"))
     except (OSError, ValueError): return None
     try:
         if p.stat().st_mtime < container_started() - 1: return None     # plain Docker 10-29: after a restart Xvfb was "running" (no screen)
@@ -167,7 +167,7 @@ def install_smapi(layer: Path):
     if not inst: die(f"{z.name}: no internal/linux/SMAPI.Installer inside")
     os.chmod(inst, 0o755)
     LOGS.mkdir(parents=True, exist_ok=True)
-    with open(LOGS / "smapi-install.log", "w") as log:
+    with open(LOGS / "smapi-install.log", "w", encoding="utf-8") as log:
         r = subprocess.run([*x86([str(inst)]), "--install", "--game-path", str(layer), "--no-prompt"], stdin=subprocess.DEVNULL, stdout=log,
                            stderr=subprocess.STDOUT, cwd=inst.parent, timeout=600)
     shutil.rmtree(tmp, ignore_errors=True)
@@ -204,13 +204,13 @@ def install_cp(layer: Path):
     dn = os.environ.get("GA_DOTNET") or shutil.which("dotnet")
     why = None; t0 = time.time(); tmp = SANDBOX / "tmp" / "content-patcher"; log = LOGS / "content-patcher-build.log"
     shutil.rmtree(tmp, ignore_errors=True); (tmp / "src").mkdir(parents=True); (tmp / "home").mkdir(); LOGS.mkdir(parents=True, exist_ok=True)
-    (tmp / "src" / "global.json").write_text('{"sdk": {"version": "10.0.100", "rollForward": "latestFeature"}}\n')   # C# 14: the .NET 10 SDK
+    (tmp / "src" / "global.json").write_text('{"sdk": {"version": "10.0.100", "rollForward": "latestFeature"}}\n', encoding="utf-8")   # C# 14: the .NET 10 SDK
     (tmp / "NuGet.Config").write_text('<?xml version="1.0" encoding="utf-8"?>\n<configuration><packageSources><clear />'
-                                      f'<add key="gameanything-vendor" value="{nuget}" /></packageSources></configuration>\n')
+                                      f'<add key="gameanything-vendor" value="{nuget}" /></packageSources></configuration>\n', encoding="utf-8")
     env = {**os.environ, "HOME": str(tmp / "home"), "DOTNET_CLI_HOME": str(tmp / "home"), "NUGET_PACKAGES": str(tmp / "packages"),
            "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
            "MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0"}
-    with open(log, "w") as f:
+    with open(log, "w", encoding="utf-8") as f:
         try:
             if not dn: why = "no dotnet in this image"
             elif not nuget.is_dir(): why = f"no offline NuGet folder {nuget}"
@@ -245,9 +245,9 @@ def ensure_cp(info=None):
     ver, msg = install_cp(LAYER)
     say(msg)
     f = LAYER / ".ga-layer.json"
-    try: info = info if info is not None else json.loads(f.read_text())
+    try: info = info if info is not None else json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError): info = {}
-    if info.get("content_patcher") != ver: info["content_patcher"] = ver; f.write_text(json.dumps(info, indent=1))
+    if info.get("content_patcher") != ver: info["content_patcher"] = ver; f.write_text(json.dumps(info, indent=1), encoding="utf-8")
     return ver
 
 
@@ -278,7 +278,7 @@ def layer(a):
     SAVES.mkdir(parents=True, exist_ok=True)
     info = {"from": str(GAME), "made": time.strftime("%FT%TZ", time.gmtime()), "copied": copied, "linked": list(LINKED), "smapi": smapi,
             "saves_from": str(SAVES_IN) if SAVES_IN.is_dir() else None, "seconds": round(time.time() - t0, 1)}
-    (LAYER / ".ga-layer.json").write_text(json.dumps(info, indent=1))
+    (LAYER / ".ga-layer.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
     link_saves()
     say(f"layer {LAYER}: {copied} entries copied, {', '.join(LINKED)} linked to {GAME} (read-only), {smapi} installed, Mods/ fresh "
         f"({info['seconds']} s)")
@@ -302,7 +302,7 @@ def start(name, argv, log, env=None, shell=False):
     if pid_alive(name): return pid_alive(name)
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=open(LOGS / log, "ab"), stderr=subprocess.STDOUT, start_new_session=True,
                          env={**os.environ, **(env or {})}, shell=shell)
-    (RUN / f"{name}.pid").write_text(str(p.pid))
+    (RUN / f"{name}.pid").write_text(str(p.pid), encoding="utf-8")
     return p.pid
 
 
@@ -347,9 +347,9 @@ def up(a):
 def oom_kills():
     """How many processes the kernel killed for memory in this sandbox's cgroup (cgroup v2), and its limit in bytes (None = no limit)."""
     ev, lim = Path("/sys/fs/cgroup/memory.events"), Path("/sys/fs/cgroup/memory.max")
-    try: n = int(next((l.split()[1] for l in ev.read_text().splitlines() if l.startswith("oom_kill ")), "0"))
+    try: n = int(next((l.split()[1] for l in ev.read_text(encoding="utf-8").splitlines() if l.startswith("oom_kill ")), "0"))
     except (OSError, ValueError): n = 0
-    try: v = lim.read_text().strip(); m = None if v == "max" else int(v)
+    try: v = lim.read_text(encoding="utf-8").strip(); m = None if v == "max" else int(v)
     except (OSError, ValueError): m = None
     return n, m
 
@@ -359,24 +359,24 @@ def run(a):
     if pid_alive("smapi"): say("the game is already running"); return 0
     if not x_up(): up(a)
     link_saves()
-    console = RUN / "console.in"; RUN.mkdir(parents=True, exist_ok=True); console.write_text("")
-    log = LOGS / "smapi.log"; log.write_text("")
+    console = RUN / "console.in"; RUN.mkdir(parents=True, exist_ok=True); console.write_text("", encoding="utf-8")
+    log = LOGS / "smapi.log"; log.write_text("", encoding="utf-8")
     slog = smapi_log(); slog.unlink(missing_ok=True)                # SMAPI writes its own log there (its console output may be off)
     cmd = f"tail -n0 -F {console} 2>/dev/null | exec ./StardewModdingAPI"          # SMAPI's console reads stdin (ga-sdv console)
     p = subprocess.Popen(x86(["bash", "-c", cmd]), cwd=LAYER, stdin=subprocess.DEVNULL, stdout=open(log, "ab"), stderr=subprocess.STDOUT,
                          start_new_session=True, env={**os.environ, "DISPLAY": DISPLAY, "XDG_RUNTIME_DIR": "/tmp/ga-xdg", "PULSE_SINK": "rec",
                                                        "TERM": "xterm", "SMAPI_NO_TERMINAL": "true"})
-    (RUN / "smapi.pid").write_text(str(p.pid))
+    (RUN / "smapi.pid").write_text(str(p.pid), encoding="utf-8")
     say("starting Stardew Valley (SMAPI) ...")
     kills0 = oom_kills()[0]
     for _ in range(int(a.timeout)):
-        t = slog.read_text(errors="replace") if slog.exists() else ""
+        t = slog.read_text(encoding="utf-8", errors="replace") if slog.exists() else ""
         win = subprocess.run(["xdotool", "search", "--name", "^Stardew"], capture_output=True, text=True, env={**os.environ, "DISPLAY": DISPLAY}).stdout.split()
         if "Type 'help' for help" in t and win:
             for w in win: subprocess.run(["xdotool", "windowmove", w, "0", "0"], capture_output=True, env={**os.environ, "DISPLAY": DISPLAY})
             break
         if p.poll() is not None:
-            print(t[-3000:] or log.read_text(errors="replace")[-3000:])
+            print(t[-3000:] or log.read_text(encoding="utf-8", errors="replace")[-3000:])
             kills, limit = oom_kills()
             if kills > kills0:      # plain Docker --memory 700m, 2026-10-29: SMAPI "exited (code 137)" a few s after start, nothing else said
                 die(f"out of memory: the game was stopped by the system because this sandbox may use only "
@@ -385,7 +385,7 @@ def run(a):
             die(f"SMAPI exited (code {p.returncode}); logs {slog}, {log}")
         time.sleep(1)
     else: die(f"no game window after {a.timeout} s; see {slog} and {log}")
-    for l in slog.read_text(errors="replace").splitlines():
+    for l in slog.read_text(encoding="utf-8", errors="replace").splitlines():
         if any(k in l for k in ("Loaded ", "mods", "ERROR", "Skipped", "M2W", "GameAnything")) and "TRACE" not in l: print("  " + l[:200])
     say("game is up")
     return 0
@@ -409,16 +409,16 @@ def rec(a):
                       "-video_size", SCREEN.rsplit("x", 1)[0], "-i", DISPLAY]
               + (["-thread_queue_size", "512", "-f", "pulse", "-i", "rec.monitor"] if audio else [])
               + ["-c:v", "mjpeg", "-q:v", "4"] + (["-c:a", "pcm_s16le"] if audio else []) + [str(f)], "rec.log", env={"XDG_RUNTIME_DIR": "/tmp/ga-xdg"})
-        (RUN / "rec.file").write_text(str(f)); say(f"recording {f}")
+        (RUN / "rec.file").write_text(str(f), encoding="utf-8"); say(f"recording {f}")
     else:
-        f = (RUN / "rec.file").read_text() if (RUN / "rec.file").exists() else "?"
+        f = (RUN / "rec.file").read_text(encoding="utf-8") if (RUN / "rec.file").exists() else "?"
         stop_pid("rec", signal.SIGINT); say(f"stopped: {f} (encode it on the host, e.g. ffmpeg -i <it> -c:v libx264 -crf 23 -pix_fmt yuv420p out.mp4)")
     return 0
 
 
 def console(a):
     if not pid_alive("smapi"): die("the game is not running")
-    with open(RUN / "console.in", "a") as f: f.write(" ".join(a.cmd) + "\n")
+    with open(RUN / "console.in", "a", encoding="utf-8") as f: f.write(" ".join(a.cmd) + "\n")
     time.sleep(1.5); return log(argparse.Namespace(n=10))
 
 
@@ -429,7 +429,7 @@ def smapi_log():
 def log(a):
     p = smapi_log()
     if not p.exists(): die("no SMAPI log yet")
-    print("\n".join(p.read_text(errors="replace").splitlines()[-a.n:])); return 0
+    print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-a.n:])); return 0
 
 
 def stop(a):
