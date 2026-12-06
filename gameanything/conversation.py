@@ -321,6 +321,7 @@ class Thread:
                 i += 1
                 try: e = json.loads(ln)
                 except ValueError: continue                                # a half-written line is never returned
+                if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not e["id"]: continue   # nor a hand-edited one with no id (append always gives one)
                 if floor is not None and isinstance(e, dict) and e.get("type") == "answer" and not decisions.answer_ok(self.root, e, i, pid, floor):
                     continue
                 out.append(e)
@@ -698,7 +699,7 @@ class Thread:
 
     def _new(self, evs):
         cur = self._cursor(); ids = [e["id"] for e in evs]
-        return [e for e in (evs[ids.index(cur) + 1:] if cur in ids else evs) if e["from"] == "user" and e.get("source") == "ui"]
+        return [e for e in (evs[ids.index(cur) + 1:] if cur in ids else evs) if e.get("from") == "user" and e.get("source") == "ui"]
 
     def unread(self):
         """User events the session has not read yet (typed in the browser; terminal / import events are already known)."""

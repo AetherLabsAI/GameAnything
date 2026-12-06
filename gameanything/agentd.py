@@ -526,7 +526,7 @@ class Agentd:
                     self.blocked[e["id"]] = blk; why = key = at = None
                 else: self.blocked.pop(e["id"], None)
                 rows.append((e, T, live, why, key, at))
-            except (OSError, ValueError) as x:
+            except Exception as x:                                         # one project's bad file never stops the scan of the others
                 self.log(f"{e.get('id')}: skipped this scan ({type(x).__name__}: {x})")
         ids = {r[0]["id"] for r in rows}; self.blocked = {k: v for k, v in self.blocked.items() if k in ids}   # removed projects drop out
         holding = [r[0].get("title") or r[0]["id"] for r in rows if r[2]]; self.queued = []      # the projects that hold a slot
@@ -535,7 +535,7 @@ class Agentd:
             if len(holding) < cap:
                 try:
                     if self.start(e, T, why, key): holding.append(e.get("title") or e["id"])
-                except (OSError, ValueError) as x: self.log(f"{e['id']}: could not start a run ({type(x).__name__}: {x})")
+                except Exception as x: self.log(f"{e['id']}: could not start a run ({type(x).__name__}: {x})")
                 (T.dir / ".agent_queued").unlink(missing_ok=True)
             else:
                 _write(T.dir / ".agent_queued", {"at": now(), "active": len(holding), "cap": cap, "projects": holding}); self.queued.append(e["id"])
@@ -947,7 +947,7 @@ class Agentd:
                                   "runs": runs, "queued": self.queued, "blocked": self.blocked, "paused": self.live.paused,
                                   "provider": self.provider.name, "model": self.model, "builds_mode": self.builds_mode,
                                   "builds": [{"project": e["id"], "milestone": m, "state": r.get("state"), "pid": r.get("pid"), "started": r.get("started")}
-                                             for e, *_ in rows for m, r in [_builds_current(e)] if r]})
+                                             for e, *_ in rows for m, r in [_builds_current_safe(e)] if r]})
 
     def serve(self, pid_file=None, once=False):
         lockf = projects.data_dir() / "agentd.lock"; lockf.parent.mkdir(parents=True, exist_ok=True)
@@ -982,6 +982,12 @@ class Agentd:
 def _builds_current(e):
     from . import builds
     return builds.current(e["path"])
+
+
+def _builds_current_safe(e):
+    """For the heartbeat: one project's unreadable build state leaves out its build line, not the whole heartbeat."""
+    try: return _builds_current(e)
+    except Exception: return None, None
 
 
 def _ts(s) -> float:
