@@ -44,6 +44,37 @@ def ledger_requests(data) -> list:
     return (data or {}).get("requests", []) if isinstance(data, dict) else []
 
 
+LEDGER_NOTE = "every request that sent memory content to a model API (written by gameanything perceive)"
+
+
+def ledger_append(project: Path, entries, key="requests"):
+    """Add entries to privacy_ledger.yaml under `key`, whatever shape the file is in: a bare list of requests (an agent wrote it by hand)
+    becomes `requests:`, a missing or non-list `requests:` is made, a file that does not parse is kept as privacy_ledger.yaml.broken-<time>
+    and a new one started, so what was sent is always written down. One writer at a time (the lock `gameanything gen` uses, when this
+    process may take it: conversation/ is the server's under isolation); the file is replaced whole, never half-written."""
+    import os, time
+    import yaml
+    from . import osdirs
+    project = Path(project); p = project / LEDGER; entries = list(entries); lk = None
+    try:
+        if (project / "conversation").is_dir(): lk = open(project / "conversation" / ".ledger.lock", "a", encoding="utf-8"); osdirs.lock(lk)
+    except OSError: pass
+    try:
+        try: d = yaml.safe_load(p.read_text(encoding="utf-8")) if p.exists() else None
+        except (yaml.YAMLError, UnicodeDecodeError): d = None; os.replace(p, p.with_name(p.name + f".broken-{int(time.time())}"))
+        if isinstance(d, list): d = {"requests": d}
+        if not isinstance(d, dict): d = {"note": LEDGER_NOTE}
+        if not isinstance(d.get("requests"), list):
+            if d.get("requests") is not None: d["requests_unreadable"] = d["requests"]      # kept as found, not dropped
+            d["requests"] = []
+        if not isinstance(d.get(key), list): d[key] = []
+        d[key].extend(entries)
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+        tmp.write_text(yaml.safe_dump(d, allow_unicode=True, sort_keys=False, width=140), encoding="utf-8"); os.replace(tmp, p)
+    finally:
+        if lk: lk.close()
+
+
 def inbox(project: Path) -> Path: return project / INBOX
 def pack(project: Path) -> Path: return project / INGEST / "pack.yaml"
 def derived(project: Path) -> Path: return project / INGEST / "derived"

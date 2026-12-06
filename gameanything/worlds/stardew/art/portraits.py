@@ -110,8 +110,8 @@ def sheet(portraits) -> Image.Image:
 
 
 def ledger(project: Path, entry):
-    f = project / "privacy_ledger.yaml"; d = yaml.safe_load(f.read_text(encoding="utf-8")) if f.exists() else None
-    d = d or {"requests": []}; d["requests"].append(entry); f.write_text(yaml.safe_dump(d, allow_unicode=True, sort_keys=False, width=140), encoding="utf-8")
+    from .... import layout
+    layout.ledger_append(project, [entry])
 
 
 def glasses_text(look):

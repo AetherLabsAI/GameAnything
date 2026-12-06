@@ -195,12 +195,26 @@ def plan_card(e) -> bool:
             or "方案" in str(c.get("title") or ""))
 
 
+# a negation in front of the approving words, in the same clause: 「不同意，我想改」「先不按这个做」「还不可以开工」 are not approvals
+NEGATION = re.compile(r"[不别未勿甭莫]|没有|还没")
+CLAUSE_END = re.compile(r"[，,。.；;！!？?、：:\s（）()]")
+
+
+def _approving_title(title) -> bool:
+    """An option title that says yes to the plan: one of APPROVE_WORDS whose clause has no negation before it."""
+    t = str(title or "").replace("差不多", "")                               # 「差不多就这样」: the 不 here negates nothing
+    for m in APPROVE_WORDS.finditer(t):
+        before = CLAUSE_END.split(t[:m.start()])[-1]
+        if not NEGATION.search(before): return True
+    return False
+
+
 def approves(card, answer) -> bool:
     """Does this answer approve the plan? options: she picked an item like 「按这个做」 (key ok / yes / …); understanding: 「都对」."""
     a = answer or {}; k = (card or {}).get("kind")
     if k == "options":
         items = {str(i.get("key")): i for i in card.get("items") or [] if isinstance(i, dict)}
-        return any(str(p).lower() in APPROVE_KEYS or APPROVE_WORDS.search(str((items.get(str(p)) or {}).get("title") or "")) for p in a.get("picked") or [])
+        return any(str(p).lower() in APPROVE_KEYS or _approving_title((items.get(str(p)) or {}).get("title")) for p in a.get("picked") or [])
     if k == "understanding": return bool(a.get("ok")) and not a.get("edits")
     return False
 
@@ -225,8 +239,10 @@ def record_answer(root, ev, answer) -> bool:
     if old.get("state") == "confirmed" and old.get("milestone") == pick:
         if not decisions.confirmed(root, f"plan:{pick}"): decisions.record(root, f"plan:{pick}", "confirmed", via=f"card {ev.get('id')}")
         return False
-    rv = {"milestone": pick, "state": "confirmed", "at": datetime.now().isoformat(timespec="seconds"), "items": {}, "persistence": old.get("persistence"),
-          "note": "", "via": f"card {ev.get('id')}"}
+    same = old.get("milestone") == pick                 # her draft of this milestone on the 方案 page: its per-item choices and note stay
+    rv = {"milestone": pick, "state": "confirmed", "at": datetime.now().isoformat(timespec="seconds"),
+          "items": old.get("items") if same and isinstance(old.get("items"), dict) else {}, "persistence": old.get("persistence"),
+          "note": str(old.get("note") or "") if same else "", "via": f"card {ev.get('id')}"}
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("# 你在“方案”页里的选择（gameanything ui）。这一份来自你在对话卡片上的回答（via）：同意方案 = 就按这个做。\n"
                  + yaml.safe_dump(rv, allow_unicode=True, sort_keys=False), encoding="utf-8")

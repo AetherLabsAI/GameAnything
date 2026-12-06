@@ -708,9 +708,9 @@ class Thread:
         """-> (readable lines, raw events); advances the cursor and appends the user's verbatim words to feedback/answers.md."""
         evs = self.events()
         if not evs: return [], []
-        mine = self._new(evs); lines = [self.render(e) for e in mine]
+        mine = self._new(evs); lines = [self._render_safe(e) for e in mine]
         words = [e for e in mine if not e.get("auto")]                       # page-generated lines are not the user's words
-        if words: self.to_answers_md([(e, self.render(e, md=True)) for e in words])
+        if words: self.to_answers_md([(e, self._render_safe(e, md=True)) for e in words])
         if self._cursor() != evs[-1]["id"]:
             (self.dir / ".agent_cursor").write_text(evs[-1]["id"], encoding="utf-8"); (self.dir / ".agent_read_at").write_text(now(), encoding="utf-8")
         self.seen()
@@ -721,17 +721,24 @@ class Thread:
         def y(p):
             try: return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
             except Exception: return {}
-        board = y(self.root / layout.REMEMBER / "board.yaml").get("experience_board", {})
-        people = y(self.root / layout.REMEMBER / "people.yaml").get("people", [])
-        return {"owner": y(self.root / layout.CONFIG / "project.yaml").get("owner"),"moments": {m["id"]: m.get("title", m["id"]) for m in board.get("moments", [])},
-                "people": {p["id"]: p.get("name") or p["id"] for p in people}}
+        def d(x): return x if isinstance(x, dict) else {}
+        def rows(x): return [r for r in x if isinstance(r, dict) and r.get("id") is not None] if isinstance(x, list) else []
+        # these are the agent's files and may be half-written (an empty `people:`, a moment without id): her words are read anyway
+        board = d(d(y(self.root / layout.REMEMBER / "board.yaml")).get("experience_board"))
+        people = d(y(self.root / layout.REMEMBER / "people.yaml")).get("people")
+        return {"owner": d(y(self.root / layout.CONFIG / "project.yaml")).get("owner"),
+                "moments": {m["id"]: m.get("title", m["id"]) for m in rows(board.get("moments"))},
+                "people": {p["id"]: p.get("name") or p["id"] for p in rows(people)}}
 
     def ctx_text(self, c, lk=None):
         lk = lk or self.lookup(); k = c.get("kind")
         if k == "moment": return f"时刻：{lk['moments'].get(c.get('id')) or c.get('label') or c.get('id')}"
         if k == "person": return f"人物：{lk['people'].get(c.get('id')) or c.get('label') or c.get('id')}"
         if k == "video":
-            n = re.sub(r"\D", "", str(c.get("m", ""))); t = float(c.get("t") or 0)
+            n = re.sub(r"\D", "", str(c.get("m", "")))
+            try: t = float(c.get("t") or 0)
+            except (TypeError, ValueError): t = 0.0
+            if not 0 <= t < 1e9: t = 0.0                                     # nan / inf / negative: no time to show
             return f"试玩 第 {n or c.get('m', '?')} 版 {int(t // 60)}:{int(t % 60):02d}" + (f"（画面：{c['frame']}）" if c.get("frame") else "")
         if k == "file": return f"文件：{c.get('path')}"
         if k == "check": return f"检查：{c.get('label') or c.get('id')}"
@@ -756,6 +763,15 @@ class Thread:
             if card and card.get("kind") == "task": return f"{who}对《{title}》：{body}"
             return f"{who}对《{title}》的回答：{body}"
         return e.get("text", "")
+
+    def _render_safe(self, e, md=False):
+        """render(), but one event that cannot be rendered (a card of an odd shape, a broken context item) never stops `chat read`:
+        her words come through as they are in the thread."""
+        try: return self.render(e, md)
+        except Exception:
+            if e.get("type") == "answer": return f"对《{e.get('card_id')}》的回答：{json.dumps(e.get('answer'), ensure_ascii=False, default=str)}"
+            ctx = json.dumps(e.get("context"), ensure_ascii=False, default=str) if e.get("context") else ""
+            return str(e.get("text") or "") + (f"（{ctx}）" if ctx and md else f"\n    [{ctx}]" if ctx else "")
 
     def _ctx_suffix(self, e, lk):
         ctx = "；".join(self.ctx_text(c, lk) for c in e.get("context") or [])
@@ -792,7 +808,7 @@ class Thread:
     def to_answers_md(self, items):
         """items: [(event, text)]; lines go under the day's "## <date> 对话（界面）" heading (created if missing, inside its own section)."""
         f = self.root / layout.FEEDBACK / "answers.md"; f.parent.mkdir(exist_ok=True)
-        text = f.read_text(encoding="utf-8") if f.exists() else "# 你的回答\n"
+        text = self._answers_text(f) if f.exists() else "# 你的回答\n"
         by_day = {}
         for e, t in items:
             line = "- " + t.replace("\n", "\n  ")
@@ -805,7 +821,21 @@ class Thread:
             end = m.end() + nxt.start() if nxt else len(text)
             sec = text[m.end():end].rstrip("\n") + "\n" + body
             text = text[:m.end()] + sec + ("\n" if nxt else "") + text[end:]
-        f.write_text(text, encoding="utf-8")
+        f.write_text(text, encoding="utf-8", errors="surrogateescape")
+
+    @staticmethod
+    def _answers_text(f: Path) -> str:
+        """answers.md as text. It is UTF-8; one she saved in another encoding (an editor on Windows: GBK, UTF-16) is read in that
+        encoding, and a byte-for-byte copy of her file is kept next to it before it is written back as UTF-8. Bytes no encoding
+        explains are carried through unchanged (surrogateescape), so nothing she wrote is dropped and `chat read` never stops here."""
+        raw = f.read_bytes(); nl = lambda t: t.replace("\r\n", "\n").replace("\r", "\n")      # newlines as read_text gives them
+        try: return nl(raw.decode("utf-8"))
+        except UnicodeDecodeError: pass
+        try: text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "gb18030")
+        except UnicodeDecodeError: return nl(raw.decode("utf-8", errors="surrogateescape"))
+        keep = f.with_name(f"answers.before-utf8-{datetime.now().strftime('%Y%m%d-%H%M%S')}.md")
+        if not keep.exists(): keep.write_bytes(raw)
+        return nl(text)
 
     # ---- import ----
     def import_answers(self):

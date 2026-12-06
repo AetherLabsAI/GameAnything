@@ -83,6 +83,27 @@ def _ts(s) -> float:
     except (TypeError, ValueError): return 0.0
 
 
+HER_PLAY_FILES = ("user_review.yaml", "next_round_request.yaml")      # the 试玩 page writes these into play/ (ui): not a builder's delivery
+
+
+def _stale_delivery(root, m, r) -> bool:
+    """True when 5_build/<m>/play/ holds files and none of them was written since this build was queued: the milestone was delivered
+    by an earlier build (a new go card builds it again), and this builder ended without delivering. No files, or a record without
+    a start time: not judged here (delivery.check says what is missing)."""
+    since = _ts(r.get("queued")) or _ts(r.get("started"))
+    if not since: return False
+    newest = None
+    try:
+        for d, _, fs in os.walk(Path(root) / "5_build" / m / "play"):
+            for f in fs:
+                if f in HER_PLAY_FILES: continue
+                try: t = os.stat(os.path.join(d, f)).st_mtime
+                except OSError: continue
+                newest = t if newest is None or t > newest else newest
+    except OSError: return False
+    return newest is not None and newest < since - 2    # 2 s: file systems that keep coarse times
+
+
 def run_file(root, m) -> Path: return Path(root) / "5_build" / m / ".build_run.json"
 
 
@@ -683,6 +704,8 @@ class Builds:
         try: chk = delivery.check(root, only=m)
         except Exception: chk = []
         ok = bool(chk) and all(c.get("ok") for c in chk) and not any(c.get("skip") for c in chk)
+        if ok and _stale_delivery(root, m, r):           # an earlier build's delivery, untouched by this one: this builder delivered nothing
+            ok = False; chk = [{"m": m, "ok": False, "problems": [f"5_build/{m}/play/ 里是上一次构建交付的内容，这一次构建没有交付新的"]}]
         if not ok and not adopted and not r.get("stopped") and self._resume_later(e, root, m, r, rc): return
         if r.get("lease_id"): self.lab.release(e["id"], r.get("lease_user"))
         state = "done" if ok else ("interrupted" if adopted else ("stopped" if r.get("stopped") else "ended"))

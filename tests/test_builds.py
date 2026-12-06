@@ -153,6 +153,23 @@ def test_request_starts_one_builder_then_the_resident_gets_the_result_prompt(spa
     D.tick(); assert len(spawner.builders()) == 2
 
 
+def test_a_builder_that_ends_without_delivering_is_not_done_because_an_earlier_build_delivered(spawner, tmp_path, req_dir, monkeypatch):
+    """The milestone was delivered before (its play/ passes `build check`); a new go card builds it again and the builder dies at once."""
+    import os
+    _, T = project(); play = T.root / "5_build" / "m1" / "play"; play.mkdir(parents=True)
+    (play / "play.yaml").write_text("milestone: m1\n", encoding="utf-8"); (play / "video.mp4").write_bytes(b"x")
+    for f in play.iterdir(): os.utime(f, (time.time() - 3600, time.time() - 3600))
+    monkeypatch.setattr("gameanything.delivery.check", lambda root, only=None, probe=True: [{"m": "m1", "ok": True, "problems": [], "warnings": []}])
+    go(T); D = daemon(spawner, FakeLab(), tmp_path); request(T); D.tick()
+    (b,) = spawner.builders(); spawner.end(b); D.tick()
+    r = rec(T); assert r["state"] == "ended" and not r["delivered"]
+    (n,) = notes(T, "agentd-build"); assert "还没交付好" in n and "上一次构建交付" in n and "不要发 result 卡" in n
+    # the same, but this builder did deliver (a file in play/ written during the build): done
+    go(T, "go-m1b"); request(T, go_key="go-m1b"); D.tick()
+    b2 = spawner.builders()[-1]; (play / "video.mp4").write_bytes(b"y"); spawner.end(b2); D.tick()
+    r = rec(T); assert r["state"] == "done" and r["delivered"]
+
+
 def test_agentd_reports_the_end_when_the_builder_did_not(spawner, tmp_path, req_dir):
     _, T = project(); go(T); D = daemon(spawner, FakeLab(), tmp_path); request(T); D.tick()
     (b,) = spawner.builders(); spawner.end(b); D.tick()

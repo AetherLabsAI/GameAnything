@@ -55,11 +55,7 @@ def build_request(it, project: Path, lang: str):
 
 
 def ledger_append(project: Path, entries):
-    f = project / layout.LEDGER
-    old = yaml.safe_load(f.read_text(encoding="utf-8")) if f.exists() else None
-    old = old or {"note": "every request that sent memory content to a model API (written by gameanything perceive)", "requests": []}
-    old["requests"].extend(entries)
-    f.write_text(yaml.safe_dump(old, allow_unicode=True, sort_keys=False, width=140), encoding="utf-8")
+    layout.ledger_append(project, entries)
 
 
 REQUEST = """# Observation request: {id} ({kind})
@@ -98,7 +94,7 @@ def collect(project: Path, items, lang, model):
     """Validate agent-written cards, wrap them like headless cards, record what was sent."""
     import jsonschema
     O = layout.cards(project); C = layout.agent_output(project); O.mkdir(parents=True, exist_ok=True)
-    ok, bad, sent = 0, [], []
+    ok, bad, sent, out = 0, [], [], []
     for it in items:
         f = C / f"{it['id']}.json"
         if not f.exists(): continue
@@ -110,13 +106,14 @@ def collect(project: Path, items, lang, model):
         if nv: bad.append(f"{it['id']}: quotes not verbatim from the transcript: {nv}"); continue
         _, files, texts = build_request(it, project, lang)
         at = datetime.fromtimestamp(f.stat().st_mtime).isoformat(timespec="seconds")
-        (O / f"{it['id']}.json").write_text(json.dumps(
+        out.append((O / f"{it['id']}.json", json.dumps(
             {"id": it["id"], "kind": it["kind"], "sha256": it["sha256"], "prompt_version": PROMPT_VERSION, "lang": lang,
-             "backend": "claude-code-session", "model": model, "at": at, "card": card}, ensure_ascii=False, indent=1), encoding="utf-8")
+             "backend": "claude-code-session", "model": model, "at": at, "card": card}, ensure_ascii=False, indent=1)))
         sent.append({"id": it["id"], "at": at, "backend": "claude-code-session", "model": model,
                      "images": [Path(x).relative_to(project).as_posix() for x in files], "text": [Path(t).relative_to(project).as_posix() for t in texts]})
         ok += 1
-    if sent: ledger_append(project, sent)
+    if sent: ledger_append(project, sent)                 # first: a card on disk counts as done next time, its ledger entry must exist by then
+    for f, text in out: f.write_text(text, encoding="utf-8")
     print(f"[perceive] collected {ok} cards" + (f"; {len(bad)} invalid (fix and collect again):" if bad else ""))
     for b in bad: print("  ", b)
     return bad

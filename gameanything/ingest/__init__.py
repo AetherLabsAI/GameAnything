@@ -62,6 +62,16 @@ def rel(p, root):
     return Path(p).relative_to(root).as_posix() if p else None
 
 
+def _setup_problem(e) -> bool:
+    """An error of this machine's setup, not of one file: ffmpeg / ffprobe not on PATH, a Python module not installed."""
+    return isinstance(e, ImportError) or (isinstance(e, FileNotFoundError) and Path(str(e.filename or "")).stem.lower() in ("ffmpeg", "ffprobe"))
+
+
+def _rel_to(p, folder: Path) -> str:
+    try: return Path(p).relative_to(folder).as_posix()
+    except ValueError: return str(p)
+
+
 def process_item(it, src: Path, D: Path, transcribe: bool, whisper_model, vocab=(), simplify=False):
     k, iid = it["kind"], it["id"]
     if k == "photo":
@@ -196,14 +206,27 @@ def ingest(folder: Path, project: Path, transcribe=True, whisper_model=None, voc
             todo.append(it)
     print(f"[ingest] {len(items) - len(todo)} unchanged (cached), {len(todo)} to process", flush=True)
     photos = [it for it in todo if it["kind"] == "photo"]; rest = [it for it in todo if it["kind"] != "photo"]
+    failed = []                                        # files that could not be read (truncated, corrupt, locked): left out, the rest goes on
+
+    def one(it):
+        try: process_item(it, Path(it["file"]), D, transcribe, whisper_model, vocab, simplify)
+        except Exception as e:                         # one bad file must not cost the whole pack (and the cache of everything before it)
+            if _setup_problem(e): raise                # ffmpeg / a module missing: every file would fail the same way, stop and say so
+            why = " ".join(f"{type(e).__name__}: {e}".split())[:300]
+            failed.append((it, why)); print(f"[ingest] could not read {it['file']}: {why}", flush=True)
+
     with ThreadPoolExecutor(8) as ex:
-        list(ex.map(lambda it: process_item(it, Path(it["file"]), D, transcribe, whisper_model, vocab, simplify), photos))
-    for it in rest:
-        process_item(it, Path(it["file"]), D, transcribe, whisper_model, vocab, simplify)
+        list(ex.map(one, photos))
+    for it in rest: one(it)
+    if failed:
+        gone = {id(it) for it, _ in failed}; items = [it for it in items if id(it) not in gone]
+    failed = [{"file": _rel_to(it["file"], folder), "kind": it["kind"], "why": why} for it, why in failed]
     if detect and persons.available():                 # person boxes for the tagging UI (cached per item, independent of the rest)
         need = [it for it in items if it["kind"] == "photo" and not (D / "persons" / f"{it['id']}.json").exists()]
         if need: print(f"[ingest] finding people in {len(need)} photos (local detector, no identification) ...", flush=True)
-        for it in need: persons.detect(it["derived"]["image"], D / "persons" / f"{it['id']}.json")
+        for it in need:
+            try: persons.detect(it["derived"]["image"], D / "persons" / f"{it['id']}.json")
+            except Exception as e: print(f"[ingest] no person boxes for {it['id']}: {type(e).__name__}: {e}", flush=True)   # the photo stays, without boxes
     missing = []
     if asked and not transcribe:
         n = sum(1 for it in items if it["kind"] == "video" and (it.get("derived") or {}).get("audio") and not it.get("speech"))
@@ -224,10 +247,14 @@ def ingest(folder: Path, project: Path, transcribe=True, whisper_model=None, voc
         notes.append({"transcribe": f"speech in {m['items']} video{s} not transcribed: the optional speech-to-text is not installed",
                       "detect": f"no person boxes in {m['items']} photo{s}: the optional person finder is not installed"}[m["feature"]]
                      + f" (gameanything extras install {m['feature']} --project <P> asks her on a card)")
+    if failed:
+        notes.append(f"{len(failed)} file(s) could not be read and are NOT in this pack (summary.failed lists them with the reason): "
+                     + ", ".join(x["file"] for x in failed[:10]) + (" …" if len(failed) > 10 else "")
+                     + ". Tell her which files; a repaired or re-exported copy is picked up by the next ingest")
     sheets = contact_sheets(items, D)
     pack = {"schema": SCHEMA, "ingest_version": INGEST_VERSION, "updated": datetime.now().isoformat(timespec="seconds"), "source_folder": str(folder),
             "privacy": {"ingest": "local only, nothing sent", "model_api_ledger": f"{layout.LEDGER} (written by gameanything perceive)"},
-            "summary": {"items": len(items), **_count(it["kind"] for it in items), "skipped": skipped, "notes": notes, "optional_missing": missing,
+            "summary": {"items": len(items), **_count(it["kind"] for it in items), "skipped": skipped, **({"failed": failed} if failed else {}), "notes": notes, "optional_missing": missing,
                         "contact_sheets": sheets, "near_duplicate_groups": groups},
             "items": items}
     (P / "pack.yaml").write_text(yaml.safe_dump(to_yaml(pack, project), allow_unicode=True, sort_keys=False, width=140), encoding="utf-8")
